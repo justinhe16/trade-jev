@@ -414,6 +414,16 @@ class CopyExecutor(Executor):
                 self._read_failed(e)
                 return
             if len(live) < 2:
+                # The bracket may have just fired: a target/stop fill cancels its sibling a moment before a cached
+                # position read shows flat. Confirm with a fresh read before calling it a broken bracket.
+                try:
+                    fresh = await self._position(True)
+                except Exception as e:  # noqa: BLE001
+                    self.last_error = f"can't read position: {e}"
+                    return
+                if not fresh.side:
+                    await self._native_exit()
+                    return
                 await self.halt_day("day", f"bracket invariant: {len(live)} live sibling order(s)", True)
                 return
         if pos.qty < a.qty:

@@ -696,7 +696,15 @@ class CopyExecutor(Executor):
         self._flat_backoff, self._next_flat = RETRY_FLATTEN_S, -1e9
         if self.trade:
             t, self.trade = self.trade, None
-            self._close_row(t, ack.fill_px, exit_reason)
+            px = ack.fill_px
+            if px is None:   # nothing was liquidated: the bracket closed it first (a target or stop racing the flatten)
+                try:
+                    info = await self.broker.exit_info(t)
+                except Exception:  # noqa: BLE001
+                    info = None
+                if info and info[1] in ("target", "stop"):
+                    px, exit_reason = info[0], info[1]
+            self._close_row(t, px, exit_reason)
             self._reduced = 0
         if notify:
             self.event("flattened", f"{why}", True)

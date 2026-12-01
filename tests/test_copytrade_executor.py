@@ -592,6 +592,16 @@ def test_bracket_that_just_fired_is_a_native_exit_not_a_halt(tmp_path):
     assert ("flatten",) not in r.br.calls
 
 
+def test_flatten_after_the_bracket_already_closed_books_the_bracket_fill(rig):
+    """12/1 mff-4: paper exited at its target as the account's own target filled; the flatten found nothing to
+    liquidate (no fill price), so the exit was an estimate. The bracket fill is the real exit."""
+    entered(rig)
+    rig.br.hit_target()
+    rig.run(rig.ex._flatten("paper exit", "paper_exit"))
+    row = rig.trades()[-1]
+    assert row["exit_reason"] == "target" and not row["estimated"]
+
+
 def test_reduced_quantity_on_two_polls_flattens_the_rest(rig):
     entered(rig)
     rig.br.pos.qty = 3

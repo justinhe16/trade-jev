@@ -313,6 +313,69 @@ def test_flatten_liquidates_the_positions_own_contract_and_sweeps(rig):
     assert len(rig.fake.posts("/order/cancelorder")) == 2
 
 
+def test_flatten_reports_the_liquidation_fill(rig):
+    assert rig.enter().ok
+    rig.fake.last_px = 24510.0
+    ack = rig.run(rig.broker.flatten())
+    assert ack.ok and ack.fill_px == 24510.0
+
+
+def test_flatten_finds_the_liquidation_fill_without_an_order_id(rig):
+    """Live (11/18-12/1): no flatten ever booked a real price; the reply gave no usable id. Find the order."""
+    assert rig.enter().ok
+    rig.fake.last_px = 24490.0
+    rig.fake.liquidate_no_id = True
+    rig.fake.liq_fill_lag = 1                     # and its fill shows a moment after the order
+    ack = rig.run(rig.broker.flatten())
+    assert ack.ok and ack.fill_px == 24490.0
+    assert [r["role"] for r in rig.ledger._q("SELECT role FROM copy_fills")].count("flatten") == 1
+
+
+@pytest.mark.parametrize("decoy", [
+    {"timestamp": "2026-12-01T14:00:00Z"},                                      # filled hours before the flatten
+    {},                                                                           # no timestamp
+    {"timestamp": "not a time"},                                                  # unparsable
+    {"timestamp": "NOW", "parentId": 1},                                          # a bracket child, filled just now
+])
+def test_flatten_fill_lookup_ignores_orders_that_are_not_the_liquidation(rig, decoy):
+    """The decoy has a HIGHER id than the liquidation, so newest-first would try it first if it were eligible."""
+    from datetime import datetime, timezone
+    assert rig.enter().ok
+    rig.fake.liquidate_no_id = True
+    rig.fake.last_px = 24495.0
+    real = rig.fake._liquidate
+
+    def liquidate_then_decoy(b):
+        out = real(b)
+        oid = 10**9
+        row = {"id": oid, "accountId": rig.fake.account_id, "ordStatus": "Filled", "action": "Sell", "role": "x"}
+        row.update(decoy)
+        if row.get("timestamp") == "NOW":
+            row["timestamp"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        rig.fake.orders[oid] = row
+        rig.fake.fills[oid] = [{"id": 1, "orderId": oid, "price": 1.0, "qty": 5}]
+        return out
+    rig.fake._liquidate = liquidate_then_decoy
+    assert rig.run(rig.broker.flatten()).fill_px == 24495.0
+
+
+def test_flatten_fill_lookup_gives_up_within_its_budget(rig):
+    assert rig.enter().ok
+    rig.fake.liquidate_no_id = True
+    rig.fake.liq_fill_lag = 99                    # the fill never shows
+    t0 = rig.clock()
+    ack = rig.run(rig.broker.flatten())
+    assert ack.ok and ack.fill_px is None         # a missing price never fails the flatten
+    assert rig.clock() - t0 < 10
+
+
+def test_iso_ns():
+    from trade_jev.copytrade.broker import _iso_ns
+    assert _iso_ns("2026-12-01T18:25:45.729Z") == _iso_ns("2026-12-01T18:25:45.729+00:00") > 0
+    assert _iso_ns("2026-12-01T18:25:45.729") == _iso_ns("2026-12-01T18:25:45.729Z")     # no offset: UTC
+    assert _iso_ns(None) == _iso_ns("garbage") == _iso_ns("9999-99-99") == 0
+
+
 def test_flatten_with_too_late_cancels_is_fine(rig):
     assert rig.enter().ok
     rig.fake.liquidate_cancels = False

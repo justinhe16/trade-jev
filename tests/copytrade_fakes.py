@@ -4,6 +4,7 @@ Nothing here opens a socket."""
 from __future__ import annotations
 
 import itertools
+from datetime import datetime, timezone
 
 from trade_jev.tradovate import TradovateError
 
@@ -47,6 +48,8 @@ class FakeTradovate:
         self.liquidate_flip = False
         self.liquidate_fail_times = 0
         self.liquidate_pticket = False
+        self.liquidate_no_id = False     # live: the liquidation reply often carries no usable orderId
+        self.liq_fill_lag = 0            # fill/deps reads that come back empty for the liquidation before its fill
         self.cancel_too_late = False
         self.cancel_fail = False
         self.read_fail: set[str] = set()
@@ -108,7 +111,11 @@ class FakeTradovate:
                 return 200, {**o, "ordStatus": "Working"}
             return 200, dict(o)
         if key == "/fill/deps":
-            return 200, {"d": self.fills.get(int(q["masterid"]), [])}
+            mid = int(q["masterid"])
+            if self.liq_fill_lag and self.orders.get(mid, {}).get("role") == "liq":
+                self.liq_fill_lag -= 1
+                return 200, {"d": []}
+            return 200, {"d": self.fills.get(mid, [])}
         if key == "/account/list":
             return 200, {"d": [{"id": self.account_id, "name": self.spec}]}
         if key == "/contract/find":
@@ -222,7 +229,8 @@ class FakeTradovate:
             qty = abs(p["netPos"])
             self.fills[oid] = [{"id": next(self.fill_ids), "orderId": oid, "price": self.last_px, "qty": qty}]
             self.orders[oid] = {"id": oid, "accountId": self.account_id, "ordStatus": "Filled", "clOrdId": None,
-                                "action": "Sell" if side > 0 else "Buy", "role": "liq"}
+                                "action": "Sell" if side > 0 else "Buy", "role": "liq",
+                                "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
             if self.liquidate_flip:
                 self.liquidate_flip = False
                 self.pos[b["contractId"]] = {"netPos": -side * qty, "netPrice": self.last_px}
@@ -232,7 +240,7 @@ class FakeTradovate:
                 for o in self.orders.values():
                     if o.get("role") == "child" and self._live(o):
                         o["ordStatus"] = "Canceled"
-            return 200, {"orderId": oid}
+            return 200, ({} if self.liquidate_no_id else {"orderId": oid})
         return 200, {"failureReason": "UnknownReason", "failureText": "no position"}
 
     # -- test hooks

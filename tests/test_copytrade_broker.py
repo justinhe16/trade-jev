@@ -313,6 +313,35 @@ def test_flatten_liquidates_the_positions_own_contract_and_sweeps(rig):
     assert len(rig.fake.posts("/order/cancelorder")) == 2
 
 
+def test_flatten_reports_the_liquidation_fill(rig):
+    assert rig.enter().ok
+    rig.fake.last_px = 24510.0
+    ack = rig.run(rig.broker.flatten())
+    assert ack.ok and ack.fill_px == 24510.0
+
+
+def test_flatten_finds_the_liquidation_fill_without_an_order_id(rig):
+    """Live (11/18-12/1): no flatten ever booked a real price; the reply gave no usable id. Find the order."""
+    assert rig.enter().ok
+    rig.fake.last_px = 24490.0
+    rig.fake.liquidate_no_id = True
+    rig.fake.liq_fill_lag = 1                     # and its fill shows a moment after the order
+    ack = rig.run(rig.broker.flatten())
+    assert ack.ok and ack.fill_px == 24490.0
+    assert [r["role"] for r in rig.ledger._q("SELECT role FROM copy_fills")].count("flatten") == 1
+
+
+def test_flatten_fill_lookup_ignores_old_orders_on_the_closing_side(rig):
+    assert rig.enter().ok
+    old = next(rig.fake.ids)                      # a filled Sell from earlier in the day must not be read as the exit
+    rig.fake.orders[old] = {"id": old, "accountId": rig.fake.account_id, "ordStatus": "Filled", "action": "Sell",
+                            "role": "old", "timestamp": "2026-12-01T14:00:00Z"}
+    rig.fake.fills[old] = [{"id": 1, "orderId": old, "price": 1.0, "qty": 5}]
+    rig.fake.liquidate_no_id = True
+    rig.fake.last_px = 24495.0
+    assert rig.run(rig.broker.flatten()).fill_px == 24495.0
+
+
 def test_flatten_with_too_late_cancels_is_fine(rig):
     assert rig.enter().ok
     rig.fake.liquidate_cancels = False

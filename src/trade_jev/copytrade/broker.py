@@ -99,6 +99,17 @@ def _rows(d: dict) -> list[dict]:
     return [r for r in rows if isinstance(r, dict)]
 
 
+def _iso_ns(ts) -> int:
+    """Tradovate's ISO-8601 UTC timestamp ('2026-12-01T18:25:45.729Z') as epoch ns; 0 when missing or unparsable."""
+    if not isinstance(ts, str):
+        return 0
+    try:
+        from datetime import datetime
+        return int(datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp() * 1e9)
+    except ValueError:
+        return 0
+
+
 def _round(px: float) -> float:
     return round(px / TICK) * TICK
 
@@ -591,6 +602,7 @@ class TradovateBroker:
         if not self.acct.account_id:
             return Ack(True)
         self._invalidate()
+        t_start = self.now_ns()
         orig_side = 0
         flipped = False
         last_err = None
@@ -635,16 +647,36 @@ class TradovateBroker:
             return Ack(False, error=("opposite position after flatten; STILL IN A POSITION" if flipped else
                                      "still in a position after flatten") + (f": {last_err}" if last_err else ""))
         swept = await self.sweep()                    # flat is confirmed: now the orders
-        px = None
-        for oid in liq_ids:
-            px = await self._fill_px(oid, "flatten", "Sell" if orig_side > 0 else "Buy")
-            if px is not None:
-                break
+        px = await self._liq_fill_px(liq_ids, orig_side, t_start) if orig_side else None
         if flipped:
             return Ack(False, fill_px=px, error="opposite position after flatten (flattened again)")
         if not swept:
             return Ack(False, fill_px=px, error="flat, but live orders could not be cancelled")
         return Ack(True, fill_px=px)
+
+    async def _liq_fill_px(self, liq_ids: list[int], orig_side: int, t_start: int) -> float | None:
+        """The liquidation's average fill. Live, `liquidateposition` rarely hands back a usable order id (a slow
+        reply is an UnknownOutcome), so when the ids give nothing, look for the closing order itself: a Filled
+        order on this account, on the closing side, stamped at or after the flatten began. Fills can trail the
+        order by a moment: two short retries."""
+        action = "Sell" if orig_side > 0 else "Buy"
+        for attempt in range(3):
+            ids = list(liq_ids)
+            try:
+                since = t_start - 2_000_000_000
+                for o in await self._raw_orders(True):
+                    if (o.get("ordStatus") == "Filled" and o.get("action") == action and o.get("id") not in ids
+                            and _iso_ns(o.get("timestamp")) >= since):
+                        ids.append(o["id"])
+            except BrokerError:
+                pass
+            for oid in sorted(ids, reverse=True):     # newest first
+                px = await self._fill_px(oid, "flatten", action)
+                if px is not None:
+                    return px
+            if attempt < 2:
+                await self.sleep(0.3)
+        return None
 
     async def _liquidate(self, row: dict) -> tuple[bool, int | None, str | None]:
         """(accepted, liquidation order id, error). A failureReason is a refusal; a timeout is left to the read-back."""

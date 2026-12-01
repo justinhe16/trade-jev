@@ -20,6 +20,7 @@ comes back as {"d": [...]}.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import json
 import re
 import time
@@ -36,6 +37,7 @@ from trade_jev.tradovate import TradovateError, redact
 
 REST = {"demo": "https://demo.tradovateapi.com/v1", "live": "https://live.tradovateapi.com/v1"}
 HTTP_TIMEOUT_S = 4.0
+LIQ_FILL_BUDGET_S = 2.5     # max time spent finding a liquidation's fill price (under the executor lock)
 TERMINAL = {"Filled", "Canceled", "Rejected", "Expired", "Completed"}
 NOT_FILLED = {"Canceled", "Rejected", "Expired"}
 LIVE = {"Working", "Suspended", "PendingNew", "PendingReplace"}
@@ -100,13 +102,16 @@ def _rows(d: dict) -> list[dict]:
 
 
 def _iso_ns(ts) -> int:
-    """Tradovate's ISO-8601 UTC timestamp ('2026-12-01T18:25:45.729Z') as epoch ns; 0 when missing or unparsable."""
+    """Tradovate's ISO-8601 UTC timestamp ('2026-12-01T18:25:45.729Z') as epoch ns; 0 when missing or unparsable.
+    A timestamp without an offset is taken as UTC."""
     if not isinstance(ts, str):
         return 0
     try:
-        from datetime import datetime
-        return int(datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp() * 1e9)
-    except ValueError:
+        d = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        return int(d.timestamp() * 1e9)
+    except (ValueError, OverflowError, OSError):
         return 0
 
 
@@ -647,7 +652,10 @@ class TradovateBroker:
             return Ack(False, error=("opposite position after flatten; STILL IN A POSITION" if flipped else
                                      "still in a position after flatten") + (f": {last_err}" if last_err else ""))
         swept = await self.sweep()                    # flat is confirmed: now the orders
-        px = await self._liq_fill_px(liq_ids, orig_side, t_start) if orig_side else None
+        try:
+            px = await self._liq_fill_px(liq_ids, orig_side, t_start) if orig_side else None
+        except Exception:  # noqa: BLE001  - bookkeeping only: flat is confirmed, never fail the flatten over a price
+            px = None
         if flipped:
             return Ack(False, fill_px=px, error="opposite position after flatten (flattened again)")
         if not swept:
@@ -656,25 +664,33 @@ class TradovateBroker:
 
     async def _liq_fill_px(self, liq_ids: list[int], orig_side: int, t_start: int) -> float | None:
         """The liquidation's average fill. Live, `liquidateposition` rarely hands back a usable order id (a slow
-        reply is an UnknownOutcome), so when the ids give nothing, look for the closing order itself: a Filled
-        order on this account, on the closing side, stamped at or after the flatten began. Fills can trail the
-        order by a moment: two short retries."""
+        reply is an UnknownOutcome), so when the ids give nothing, look for the closing order itself: a Filled,
+        parentless (not a bracket child) order on this account, on the closing side, stamped at or after the
+        flatten began (2 s clock slack). The reply's own ids are tried first, then scanned ones newest first.
+        Fills can trail their order: up to two short retries, all within LIQ_FILL_BUDGET_S (this runs under the
+        executor lock, after flat is confirmed). None on any trouble: the caller books an estimate."""
         action = "Sell" if orig_side > 0 else "Buy"
+        deadline = self.clock() + LIQ_FILL_BUDGET_S
+        ids = list(liq_ids)
+        try:
+            since = t_start - 2_000_000_000
+            scanned = [o for o in await self._raw_orders(True)
+                       if o.get("ordStatus") == "Filled" and o.get("action") == action and o.get("parentId") is None
+                       and isinstance(o.get("id"), int) and o["id"] not in ids and _iso_ns(o.get("timestamp")) >= since]
+            ids += [o["id"] for o in sorted(scanned, key=lambda o: o["id"], reverse=True)]
+        except BrokerError:
+            pass
+        if not ids:
+            self.emit("flatten_fill_unknown", "no closing order found for the liquidation: exit is an estimate", False)
+            return None
         for attempt in range(3):
-            ids = list(liq_ids)
-            try:
-                since = t_start - 2_000_000_000
-                for o in await self._raw_orders(True):
-                    if (o.get("ordStatus") == "Filled" and o.get("action") == action and o.get("id") not in ids
-                            and _iso_ns(o.get("timestamp")) >= since):
-                        ids.append(o["id"])
-            except BrokerError:
-                pass
-            for oid in sorted(ids, reverse=True):     # newest first
+            for oid in ids:
+                if self.clock() >= deadline:
+                    return None
                 px = await self._fill_px(oid, "flatten", action)
                 if px is not None:
                     return px
-            if attempt < 2:
+            if attempt < 2 and self.clock() + 0.3 < deadline:
                 await self.sleep(0.3)
         return None
 

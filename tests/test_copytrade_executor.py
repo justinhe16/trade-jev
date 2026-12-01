@@ -7,7 +7,7 @@ from trade_jev.copytrade.broker import NullBroker
 from trade_jev.copytrade.executor import CopyExecutor
 from trade_jev.copytrade.ledger import Ledger
 from trade_jev.data import et_to_ns
-from trade_jev.executor.broker import DryRun, FakeBroker
+from trade_jev.executor.broker import DryRun, FakeBroker, Position
 
 DAY = "2026-10-05"
 BOOT1, BOOT2 = "boot1" * 4, "boot2" * 4
@@ -566,6 +566,30 @@ def test_bracket_invariant_flattens_halts_and_texts(rig):
     rig.clk.advance(11)
     rig.hb()
     assert rig.br.pos.side == 0 and rig.ex.halted and "bracket" in rig.ex.halted and rig.texts()
+
+
+def test_bracket_that_just_fired_is_a_native_exit_not_a_halt(tmp_path):
+    """11/30-12/1 live: the target filled and cancelled the stop; a cached position read still showed the position,
+    so 0 live orders looked like a broken bracket and the day halted. A fresh read must settle it first."""
+    class StaleRead(FakeBroker):
+        stale = None
+
+        async def position(self, fresh=False):
+            if self.stale is not None and not fresh:
+                return self.stale
+            return await super().position(fresh)
+
+    r = Rig(tmp_path, broker=StaleRead())
+    r.start()
+    entered(r)
+    held = Position(r.br.pos.side, r.br.pos.qty, r.br.pos.avg_px)
+    r.br.hit_target()
+    r.br.stale = held                                  # the cached read lags the fill
+    r.clk.advance(11)
+    r.hb()
+    assert not r.ex.halted and not r.texts()
+    assert r.trades()[-1]["exit_reason"] == "target" and not r.trades()[-1]["estimated"]
+    assert ("flatten",) not in r.br.calls
 
 
 def test_reduced_quantity_on_two_polls_flattens_the_rest(rig):

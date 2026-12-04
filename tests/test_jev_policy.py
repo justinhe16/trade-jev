@@ -54,3 +54,16 @@ def test_gated_needs_two_confident_agreeing_answers():
     g = Gated(Seq([("BUY", 0.9), ("BUY", 0.7), ("BUY", 0.85), ("BUY", 0.95), ("SELL", 0.99)]), 0.8, 2)
     out = [asyncio.run(g(Context(day, i * S, i, {15: 0, 60: 0}, Position()))).action for i in range(5)]
     assert out == ["HOLD", "HOLD", "HOLD", "BUY", "HOLD"]
+
+
+def test_default_gate_never_reverses_an_open_position():
+    """Reversals are off (2026-12-04): a position is held to its bracket however long the opposite streak runs."""
+    from trade_jev.policies import Gated
+    day = make_day([400] * 80)
+    g = Gated(Seq([("SELL", 0.99)] * 10))                       # defaults: conf 0.7, agree 4, hold = a full day
+    six_and_a_half_hours = int(6.5 * 3600 * 1e9)
+    long = Position(side=1, entry_px=400.0, entry_ns=0)
+    out = [asyncio.run(g(Context(day, six_and_a_half_hours + i * S, i, {15: 0, 60: 0}, long))).action for i in range(10)]
+    assert out == ["HOLD"] * 10
+    flat = Gated(Seq([("SELL", 0.99)] * 4))
+    assert [asyncio.run(flat(Context(day, i * S, i, {15: 0, 60: 0}, Position()))).action for i in range(4)][-1] == "SELL"

@@ -17,6 +17,16 @@ resonant ext add path:/Users/justinhe/trade-jev/resonant-extension
 
 Each job's first run after install is a silent baseline. Run `/ext run trade-jev/watch` once before relying on it.
 
+## Copy panel: balances and failed evals
+
+The **Accounts** table's **Balance** is an estimate from the copy ledger, not a broker call: an anchor from `config.json` plus the ledger's closed P&L after it, plus open P&L. Set an anchor per account after reading its real balance (its fees then stay close to the broker's):
+
+```json
+{"copy_balances": {"acct-a": {"balance": 151000.0, "as_of": "2026-11-30"}}}
+```
+
+`balance` is the account's balance at the close of `as_of`. An account without one counts from a 150K start (`COPY_START_BALANCE`) over all its ledger trades. Accounts that `accounts.yaml` marks `enabled: false` (blown evals) move out of **Accounts** and the P&L total into a folded **Failed evals** table. **Tokens**, **Halts** and **Trades** are folded sections (Tokens opens when a login's token is down, Halts when a halt is active), and the paper panel's **Recent trades** is folded with a **Policy** filter. Folding and filters need a Resonant core with panel `fold` and column `filter` (resonant #225).
+
 ## Tools
 
 | Tool | Effect / level | What it does |

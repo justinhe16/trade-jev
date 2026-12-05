@@ -581,3 +581,49 @@ def test_auto_resume_keeps_the_halt_item_while_another_halt_is_active(copy_db: C
     copy_db.event(TUE, "10:05", "auto_resume", "connection back for 5 min: resumed (1 of 3 today)", notify=True)
     assert watch(NOW)["events"]["reported"] == 1
     assert len(reports) == 1 and reports[0]["tone"] == "good"
+
+
+# --- balance, failed evals and folds ----------------------------------------------------------------
+
+
+def test_balance_is_the_anchor_plus_later_ledger_pnl_and_disabled_accounts_are_failed_evals(
+    copy_db: CopyDB, data_dir: Path, tmp_path: Path
+) -> None:
+    seed_live(copy_db)                       # mff-1: +245 closed today, -30 open; mff-2 active halt
+    copy_db.trade(MON, pnl=100.0)            # before the anchor day: not counted again
+    copy_db.status("mff-3", at=et_dt(MON, "16:00"))
+    copy_db.trade(MON, name="mff-3", pnl=-4600.0)
+    cfg = json.loads((data_dir / "config.json").read_text())
+    (data_dir / "config.json").write_text(json.dumps({**cfg, "copy_balances": {"mff-1": {"balance": 1000.0, "as_of": MON}}}))
+    (tmp_path / "accounts.yaml").write_text(
+        "accounts:\n  - name: mff-1   # funded\n    enabled: true\n  - name: mff-2\n    enabled: true\n"
+        "  - name: mff-3            # blown\n    enabled: False\n")
+    w = widgets(panel(NOW))
+    rows = {r["name"]: r for r in w["accounts"]["rows"]}
+    assert set(rows) == {"mff-1", "mff-2"}
+    assert rows["mff-1"]["balance"] == 1000.0 + 245.0 - 30.0      # anchor + today's closed + open
+    assert rows["mff-2"]["balance"] == cli.COPY_START_BALANCE   # no anchor, no trades
+    assert w["failed"]["fold"] == "closed" and w["failed"]["title"] == "Failed evals (1)"
+    assert w["failed"]["rows"] == [{"name": "mff-3", "last": "Mon 11/2", "balance": cli.COPY_START_BALANCE - 4600.0}]
+    assert w["trades"]["fold"] == "closed" and w["tokens"]["fold"] == "closed"
+    assert w["halts"]["fold"] == "open"                         # an active halt stays in view
+
+
+def test_a_token_problem_or_no_active_halt_sets_the_folds(copy_db: CopyDB) -> None:
+    copy_db.status("mff-1", token_ok=0, last_error="renew failed")
+    copy_db.halt(TUE)
+    copy_db.ledger.conn.execute("UPDATE copy_halts SET cleared_ns=1")
+    copy_db.ledger.conn.commit()
+    w = widgets(panel(NOW))
+    assert w["tokens"]["fold"] == "open" and w["halts"]["fold"] == "closed"
+    assert "failed" not in w
+
+
+def test_copy_balances_config_is_validated(data_dir: Path) -> None:
+    for bad in ({"copy_balances": []}, {"copy_balances": {"a": {"balance": "1", "as_of": "2026-12-04"}}},
+                {"copy_balances": {"a": {"balance": 1, "as_of": "12/4"}}}, {"copy_balances": {"a": {"balance": True, "as_of": "2026-12-04"}}}):
+        (data_dir / "config.json").write_text(json.dumps(bad))
+        with pytest.raises(cli.Fail):
+            cli.load_config()
+    (data_dir / "config.json").write_text(json.dumps({"copy_balances": {"acct-a": {"balance": 151000.0, "as_of": "2026-11-30"}}}))
+    assert cli.load_config().copy_balances == {"acct-a": (151000.0, "2026-11-30")}

@@ -133,6 +133,9 @@ class Config:
     copy_db_path: Path = field(default_factory=lambda: Path(DEFAULT_COPY_DB))
     copy_accounts_path: Path = field(default_factory=lambda: Path(DEFAULT_COPY_ACCOUNTS))
     copy_port: int | None = None  # None: accounts.yaml's `port:` (the daemon's own), else DEFAULT_COPY_PORT
+    # Per account, a known balance at the close of a day: {"acct-a": {"balance": 151000.0, "as_of": "2026-11-30"}}.
+    # The panel's Balance is that plus the ledger's P&L after it; without one, COPY_START_BALANCE plus all of it.
+    copy_balances: dict[str, tuple[float, str]] = field(default_factory=dict)
 
 
 def data_dir() -> Path:
@@ -141,7 +144,7 @@ def data_dir() -> Path:
 
 def load_config() -> Config:
     """``config.json`` in the data dir: ``{"db_path", "launchd_label", "holidays", "token_status_path",
-    "copy_db_path", "copy_accounts_path", "copy_port"}``, all optional. A malformed file is an error rather than a silent fallback to the default."""
+    "copy_db_path", "copy_accounts_path", "copy_port", "copy_balances"}``, all optional. A malformed file is an error rather than a silent fallback to the default."""
     path = data_dir() / "config.json"
     if not path.exists():
         return Config()
@@ -171,8 +174,17 @@ def load_config() -> Config:
     if copy_port is not None and (isinstance(copy_port, bool) or not isinstance(copy_port, int)
                                   or not 1 <= copy_port <= 65535):
         raise Fail("config.json: copy_port must be 1..65535")
+    balances: dict[str, tuple[float, str]] = {}
+    raw_bal = raw.get("copy_balances", {})
+    if not isinstance(raw_bal, dict):
+        raise Fail("config.json: copy_balances must be an object")
+    for name, b in raw_bal.items():
+        ok = isinstance(b, dict) and isinstance(b.get("balance"), (int, float)) and not isinstance(b.get("balance"), bool)
+        if not ok or not isinstance(b.get("as_of"), str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", b["as_of"]):
+            raise Fail(f"config.json: copy_balances.{clip(str(name), 20)} needs a number balance and an as_of YYYY-MM-DD")
+        balances[str(name)] = (float(b["balance"]), b["as_of"])
     return Config(Path(db).expanduser(), label, frozenset(holidays), Path(tok).expanduser(),
-                  Path(copy_db).expanduser(), Path(copy_acc).expanduser(), copy_port)
+                  Path(copy_db).expanduser(), Path(copy_acc).expanduser(), copy_port, balances)
 
 
 def connect(cfg: Config) -> sqlite3.Connection | None:
@@ -1627,12 +1639,12 @@ def pnl_widgets(
     recent = trades[-PANEL_TRADES:][::-1]
     if recent:
         widgets.append(pw.table(
-            [pw.column("t", "Time ET"), pw.column("policy", "Policy"), pw.column("side", "Side"),
+            [pw.column("t", "Time ET"), pw.column("policy", "Policy", filter=True), pw.column("side", "Side"),
              pw.column("pts", "Pts", "number"), pw.column("pnl", "$", "money"),
              pw.column("why", "Why")],
             [{"t": (ns_to_et(r["exit_ns"]) or "")[:5], "policy": r["policy"], "side": r["side"],
               "pts": num(r["points"]), "pnl": num(r["pnl"]), "why": r["reason"]} for r in recent],
-            id="trades", title=f"Recent trades, {when} ({len(trades)} closed)",
+            id="trades", title=f"Recent trades, {when} ({len(trades)} closed)", fold="closed",
         ))  # fmt: skip
     return widgets
 
@@ -2173,7 +2185,7 @@ def _trades_table(rows: list[sqlite3.Row]) -> dict[str, Any]:
         [{"when": f"{_hm(r['entry_ns'])}-{_hm(r['exit_ns']) or 'open'}", "name": r["name"], "side": r["side"],
           "qty": r["qty"], "entry": num(r["entry_px"]), "exit": num(r["exit_px"]), "pnl": num(r["pnl"]),
           "why": r["exit_reason"]} for r in rows],
-        id="trades", title=f"Trades ({len(rows)})")  # fmt: skip
+        id="trades", title=f"Trades ({len(rows)})", fold="closed")  # fmt: skip
 
 
 def _halts_table(rows: list[sqlite3.Row]) -> dict[str, Any]:
@@ -2183,7 +2195,7 @@ def _halts_table(rows: list[sqlite3.Row]) -> dict[str, Any]:
         [{"t": _hm(r["t_ns"]), "name": r["name"], "kind": r["kind"], "reason": clip(r["reason"], 90),
           "state": pw.pill("cleared" if r["cleared_ns"] else "active", "neutral" if r["cleared_ns"] else "bad")}
          for r in rows],
-        id="halts", title="Halts")  # fmt: skip
+        id="halts", title="Halts", fold="open" if any(not r["cleared_ns"] for r in rows) else "closed")  # fmt: skip
 
 
 def _day_rows(conn: sqlite3.Connection, day: str) -> dict[str, list[sqlite3.Row]]:
@@ -2204,8 +2216,40 @@ def _login(r: sqlite3.Row) -> str:
     return (r["login"] if "login" in r.keys() else None) or r["name"]
 
 
-def copy_live_view(conn: sqlite3.Connection, now: datetime) -> tuple[dict[str, Any], str | None]:
-    statuses = conn.execute("SELECT * FROM copy_status ORDER BY name").fetchall()
+COPY_START_BALANCE = 150_000.0  # an account with no copy_balances anchor: a 150K eval from its first trade
+
+
+def copy_disabled(cfg: Config) -> set[str]:
+    """The accounts accounts.yaml marks ``enabled: false`` (blown evals, retired accounts). A line scan, not a
+    YAML parse (stdlib only): ``- name: X`` opens an account, ``enabled: false`` under it marks it."""
+    try:
+        text = cfg.copy_accounts_path.read_text()
+    except OSError:
+        return set()
+    out, cur = set(), None
+    for line in text.splitlines():
+        if m := re.match(r"^[ \t]*-[ \t]*name:[ \t]*([^\s#]+)", line):
+            cur = m.group(1).strip("'\"")
+        elif cur and re.match(r"^[ \t]*enabled:[ \t]*false\b", line, re.IGNORECASE):
+            out.add(cur)
+    return out
+
+
+def copy_balance(conn: sqlite3.Connection, cfg: Config, name: str, open_pnl: float) -> float:
+    """An estimate: the anchor balance (or COPY_START_BALANCE) plus the ledger's closed P&L after it, plus open
+    P&L. The ledger's fees are close to, not exactly, the broker's."""
+    bal, as_of = cfg.copy_balances.get(name, (COPY_START_BALANCE, ""))
+    got = conn.execute("SELECT SUM(pnl) FROM copy_trades WHERE name=? AND day>? AND exit_ns IS NOT NULL",
+                       (name, as_of)).fetchone()[0]  # fmt: skip
+    return round(bal + (got or 0.0) + open_pnl, 2)
+
+
+def copy_live_view(conn: sqlite3.Connection, now: datetime, cfg: Config | None = None) -> tuple[dict[str, Any], str | None]:
+    cfg = cfg or Config()
+    off = copy_disabled(cfg)
+    every = conn.execute("SELECT * FROM copy_status ORDER BY name").fetchall()
+    statuses = [r for r in every if r["name"] not in off]
+    failed = [r for r in every if r["name"] in off]
     day = now.astimezone(ET).date().isoformat()
     if not statuses:
         return pw.view("today", f"Today, {day_label(day)}", [pw.text("no copy accounts", id="none")]), None
@@ -2215,13 +2259,15 @@ def copy_live_view(conn: sqlite3.Connection, now: datetime) -> tuple[dict[str, A
     table_rows, total, tones, tokens, seen = [], 0.0, [], [], set()
     shared = any(_login(r) != r["name"] for r in statuses)
     for r in statuses:
-        pnl = (r["realized"] or 0.0) + (r["open_pnl"] or 0.0) if r["day"] == day else 0.0
+        open_pnl = (r["open_pnl"] or 0.0) if r["day"] == day else 0.0
+        pnl = (r["realized"] or 0.0) + open_pnl if r["day"] == day else 0.0
         total += pnl
         pill = _state_pill(r, stale)
         tones.append(pill["tone"])
         table_rows.append({"name": r["name"], "mode": f"{r['mode']}/{r['env']}",
                            "pos": _sym_pos(r["pos_side"], r["pos_qty"], r["contract"], r["avg_px"]),
-                           "pnl": round(pnl, 2), "entries": r["entries"] if r["day"] == day else 0, "state": pill,
+                           "pnl": round(pnl, 2), "balance": copy_balance(conn, cfg, r["name"], open_pnl),
+                           "entries": r["entries"] if r["day"] == day else 0, "state": pill,
                            **({"login": _login(r)} if shared else {})})   # a row key needs its column
         lg = _login(r)
         peers = [x for x in statuses if _login(x) == lg]
@@ -2242,18 +2288,26 @@ def copy_live_view(conn: sqlite3.Connection, now: datetime) -> tuple[dict[str, A
                 hint=day_label(day), id="pnl"),
         pw.table([pw.column("name", "Account"), *([pw.column("login", "Login")] if shared else []),
                   pw.column("mode", "Mode"), pw.column("pos", "Position"),
-                  pw.column("pnl", "P&L $", "money"), pw.column("entries", "Entries", "number"),
+                  pw.column("pnl", "P&L $", "money"), pw.column("balance", "Balance", "money"),
+                  pw.column("entries", "Entries", "number"),
                   pw.column("state", "State", "pill")], table_rows, id="accounts", title="Accounts")]
     if stale:
         widgets.insert(0, pw.text(f"copy daemon down: no status for {int((now - updated).total_seconds()) // 60} min",
                                   id="down"))
-    widgets.append(pw.status(tokens, id="tokens", title="Tokens"))
+    widgets.append(pw.status(tokens, id="tokens", title="Tokens",
+                             fold="open" if any(t["state"] == "down" for t in tokens) else "closed"))
     if rows["missed"]:
         widgets.append(_missed_table(rows["missed"], f"Missed and rejected ({len(rows['missed'])})"))
     if rows["halts"]:
         widgets.append(_halts_table(rows["halts"]))
     if rows["trades"]:
         widgets.append(_trades_table(rows["trades"]))
+    if failed:
+        widgets.append(pw.table(
+            [pw.column("name", "Account"), pw.column("last", "Last day"), pw.column("balance", "Balance", "money")],
+            [{"name": r["name"], "last": day_label(r["day"]) if r["day"] else None,
+              "balance": copy_balance(conn, cfg, r["name"], 0.0)} for r in failed],
+            id="failed", title=f"Failed evals ({len(failed)})", fold="closed"))  # fmt: skip
     return pw.view("today", f"Today, {day_label(day)}", widgets), (
         "bad" if "bad" in tones else "warn" if "warn" in tones else "ok")  # fmt: skip
 
@@ -2312,7 +2366,7 @@ def cmd_copy(cfg: Config, now: datetime, date_arg: str | None = None) -> dict[st
         if conn is None:
             view, health = pw.view("today", "Copy accounts", [pw.text("no copy accounts", id="none")]), None
         else:
-            view, health = copy_live_view(conn, now)
+            view, health = copy_live_view(conn, now, cfg)
     finally:
         if conn is not None:
             conn.close()

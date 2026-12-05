@@ -80,6 +80,8 @@ def test_running_day(db: PaperDB, token_status: Path, launchd) -> None:
     assert lines["imbalance"] == [0.0, 60.0, 60.0, 60.0] and lines["random"][-1] == -40.0
     rows = w["trades"]["rows"]
     assert [r["t"] for r in rows] == ["10:20", "10:05", "09:50", "09:50"]  # newest first
+    assert w["trades"]["fold"] == "closed"
+    assert [c["key"] for c in w["trades"]["columns"] if c.get("filter")] == ["policy"]
     assert rows[0] == {"t": "10:20", "policy": JEV, "side": "short", "pts": -1.25, "pnl": -25.0,
                        "why": "stop"}  # fmt: skip
     items = {i["name"]: i for i in w["agents"]["items"]}

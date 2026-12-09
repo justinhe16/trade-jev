@@ -1,0 +1,129 @@
+# Tier-1 news calendar for the copy daemon's news blackout (src/trade_jev/copytrade/news.py).
+# Times are America/New_York LOCAL wall-clock (DST handled by zoneinfo); the firm's "EST" means Eastern local time.
+# source: mff = MyFundedFutures official T1 calendar; bls = BLS release schedule; fed = Federal Reserve
+#         calendar; estimated = derived (still pauses trading: a wrong pause is cheap, a missed one is not).
+# The daemon re-reads this file when it changes. Keep entries sorted by date, one per (date, time, kind).
+# To extend: append entries below (same shape); `pytest tests/test_news_blackout.py` validates the file.
+# Sources checked 2026-12-09: bls.gov empsit + cpi schedules (to Dec 2027), federalreserve.gov FOMC calendar.
+# Minutes dates for 2027 are 3 weeks after the decision (estimated); the Oct 27 2027 strategy meeting is
+# included (conservative); its minutes day coincides with the Nov 17 decision, so no separate entry.
+# 2028: only the Jan 25-26 FOMC is official; the rest is estimated. Refresh from BLS/Fed before mid-2027.
+timezone: America/New_York
+events:
+  - {date: 2026-01-09, time: "08:30", name: "Employment Situation", kind: employment, source: mff}
+  - {date: 2026-01-13, time: "08:30", name: "CPI", kind: cpi, source: mff}
+  - {date: 2026-01-28, time: "14:00", name: "FOMC decision", kind: fomc, source: mff}
+  - {date: 2026-02-06, time: "08:30", name: "Employment Situation", kind: employment, source: mff}
+  - {date: 2026-02-11, time: "08:30", name: "CPI", kind: cpi, source: mff}
+  - {date: 2026-02-18, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: mff}
+  - {date: 2026-03-06, time: "08:30", name: "Employment Situation", kind: employment, source: mff}
+  - {date: 2026-03-11, time: "08:30", name: "CPI", kind: cpi, source: mff}
+  - {date: 2026-03-18, time: "14:00", name: "FOMC decision", kind: fomc, source: mff}
+  - {date: 2026-04-03, time: "08:30", name: "Employment Situation", kind: employment, source: mff}
+  - {date: 2026-04-08, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: mff}
+  - {date: 2026-04-10, time: "08:30", name: "CPI", kind: cpi, source: mff}
+  - {date: 2026-04-29, time: "14:00", name: "FOMC decision", kind: fomc, source: mff}
+  - {date: 2026-05-08, time: "08:30", name: "Employment Situation", kind: employment, source: mff}
+  - {date: 2026-05-12, time: "08:30", name: "CPI", kind: cpi, source: mff}
+  - {date: 2026-05-20, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: mff}
+  - {date: 2026-06-05, time: "08:30", name: "Employment Situation", kind: employment, source: mff}
+  - {date: 2026-06-10, time: "08:30", name: "CPI", kind: cpi, source: mff}
+  - {date: 2026-06-17, time: "14:00", name: "FOMC decision", kind: fomc, source: mff}
+  - {date: 2026-07-02, time: "08:30", name: "Employment Situation", kind: employment, source: mff}
+  - {date: 2026-07-08, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: mff}
+  - {date: 2026-07-14, time: "08:30", name: "CPI", kind: cpi, source: mff}
+  - {date: 2026-07-29, time: "14:00", name: "FOMC decision", kind: fomc, source: mff}
+  - {date: 2026-08-07, time: "08:30", name: "Employment Situation", kind: employment, source: mff}
+  - {date: 2026-08-12, time: "08:30", name: "CPI", kind: cpi, source: mff}
+  - {date: 2026-08-19, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: mff}
+  - {date: 2026-09-04, time: "08:30", name: "Employment Situation", kind: employment, source: mff}
+  - {date: 2026-09-11, time: "08:30", name: "CPI", kind: cpi, source: mff}
+  - {date: 2026-09-16, time: "14:00", name: "FOMC decision", kind: fomc, source: mff}
+  - {date: 2026-10-02, time: "08:30", name: "Employment Situation", kind: employment, source: mff}
+  - {date: 2026-10-07, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: mff}
+  - {date: 2026-10-14, time: "08:30", name: "CPI", kind: cpi, source: mff}
+  - {date: 2026-11-06, time: "08:30", name: "Employment Situation", kind: employment, source: mff}
+  - {date: 2026-11-10, time: "08:30", name: "CPI", kind: cpi, source: mff}
+  - {date: 2026-11-18, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: mff}
+  - {date: 2026-12-04, time: "08:30", name: "Employment Situation", kind: employment, source: mff}
+  - {date: 2026-12-09, time: "14:00", name: "FOMC decision", kind: fomc, source: mff}
+  - {date: 2026-12-10, time: "08:30", name: "CPI", kind: cpi, source: mff}
+  - {date: 2026-12-30, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: mff}
+  - {date: 2027-01-08, time: "08:30", name: "Employment Situation", kind: employment, source: bls}
+  - {date: 2027-01-13, time: "08:30", name: "CPI", kind: cpi, source: bls}
+  - {date: 2027-01-27, time: "14:00", name: "FOMC decision", kind: fomc, source: fed}
+  - {date: 2027-02-05, time: "08:30", name: "Employment Situation", kind: employment, source: bls}
+  - {date: 2027-02-11, time: "08:30", name: "CPI", kind: cpi, source: bls}
+  - {date: 2027-02-17, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: estimated}
+  - {date: 2027-03-05, time: "08:30", name: "Employment Situation", kind: employment, source: bls}
+  - {date: 2027-03-10, time: "08:30", name: "CPI", kind: cpi, source: bls}
+  - {date: 2027-03-17, time: "14:00", name: "FOMC decision", kind: fomc, source: fed}
+  - {date: 2027-04-02, time: "08:30", name: "Employment Situation", kind: employment, source: bls}
+  - {date: 2027-04-07, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: estimated}
+  - {date: 2027-04-13, time: "08:30", name: "CPI", kind: cpi, source: bls}
+  - {date: 2027-04-28, time: "14:00", name: "FOMC decision", kind: fomc, source: fed}
+  - {date: 2027-05-07, time: "08:30", name: "Employment Situation", kind: employment, source: bls}
+  - {date: 2027-05-12, time: "08:30", name: "CPI", kind: cpi, source: bls}
+  - {date: 2027-05-19, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: estimated}
+  - {date: 2027-06-04, time: "08:30", name: "Employment Situation", kind: employment, source: bls}
+  - {date: 2027-06-09, time: "14:00", name: "FOMC decision", kind: fomc, source: fed}
+  - {date: 2027-06-10, time: "08:30", name: "CPI", kind: cpi, source: bls}
+  - {date: 2027-06-30, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: estimated}
+  - {date: 2027-07-02, time: "08:30", name: "Employment Situation", kind: employment, source: bls}
+  - {date: 2027-07-14, time: "08:30", name: "CPI", kind: cpi, source: bls}
+  - {date: 2027-07-28, time: "14:00", name: "FOMC decision", kind: fomc, source: fed}
+  - {date: 2027-08-06, time: "08:30", name: "Employment Situation", kind: employment, source: bls}
+  - {date: 2027-08-11, time: "08:30", name: "CPI", kind: cpi, source: bls}
+  - {date: 2027-08-18, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: estimated}
+  - {date: 2027-09-03, time: "08:30", name: "Employment Situation", kind: employment, source: bls}
+  - {date: 2027-09-14, time: "08:30", name: "CPI", kind: cpi, source: bls}
+  - {date: 2027-09-15, time: "14:00", name: "FOMC decision", kind: fomc, source: fed}
+  - {date: 2027-10-06, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: estimated}
+  - {date: 2027-10-08, time: "08:30", name: "Employment Situation", kind: employment, source: bls}
+  - {date: 2027-10-14, time: "08:30", name: "CPI", kind: cpi, source: bls}
+  - {date: 2027-10-27, time: "14:00", name: "FOMC decision", kind: fomc, source: fed}
+  - {date: 2027-11-05, time: "08:30", name: "Employment Situation", kind: employment, source: bls}
+  - {date: 2027-11-10, time: "08:30", name: "CPI", kind: cpi, source: bls}
+  - {date: 2027-11-17, time: "14:00", name: "FOMC decision", kind: fomc, source: fed}
+  - {date: 2027-12-03, time: "08:30", name: "Employment Situation", kind: employment, source: bls}
+  - {date: 2027-12-08, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: estimated}
+  - {date: 2027-12-10, time: "08:30", name: "CPI", kind: cpi, source: bls}
+  - {date: 2028-01-07, time: "08:30", name: "Employment Situation", kind: employment, source: estimated}
+  - {date: 2028-01-12, time: "08:30", name: "CPI", kind: cpi, source: estimated}
+  - {date: 2028-01-26, time: "14:00", name: "FOMC decision", kind: fomc, source: fed}
+  - {date: 2028-02-04, time: "08:30", name: "Employment Situation", kind: employment, source: estimated}
+  - {date: 2028-02-16, time: "08:30", name: "CPI", kind: cpi, source: estimated}
+  - {date: 2028-02-16, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: estimated}
+  - {date: 2028-03-03, time: "08:30", name: "Employment Situation", kind: employment, source: estimated}
+  - {date: 2028-03-15, time: "08:30", name: "CPI", kind: cpi, source: estimated}
+  - {date: 2028-03-15, time: "14:00", name: "FOMC decision", kind: fomc, source: estimated}
+  - {date: 2028-04-05, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: estimated}
+  - {date: 2028-04-07, time: "08:30", name: "Employment Situation", kind: employment, source: estimated}
+  - {date: 2028-04-12, time: "08:30", name: "CPI", kind: cpi, source: estimated}
+  - {date: 2028-05-03, time: "14:00", name: "FOMC decision", kind: fomc, source: estimated}
+  - {date: 2028-05-05, time: "08:30", name: "Employment Situation", kind: employment, source: estimated}
+  - {date: 2028-05-10, time: "08:30", name: "CPI", kind: cpi, source: estimated}
+  - {date: 2028-05-24, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: estimated}
+  - {date: 2028-06-02, time: "08:30", name: "Employment Situation", kind: employment, source: estimated}
+  - {date: 2028-06-14, time: "08:30", name: "CPI", kind: cpi, source: estimated}
+  - {date: 2028-06-14, time: "14:00", name: "FOMC decision", kind: fomc, source: estimated}
+  - {date: 2028-07-05, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: estimated}
+  - {date: 2028-07-07, time: "08:30", name: "Employment Situation", kind: employment, source: estimated}
+  - {date: 2028-07-12, time: "08:30", name: "CPI", kind: cpi, source: estimated}
+  - {date: 2028-07-26, time: "14:00", name: "FOMC decision", kind: fomc, source: estimated}
+  - {date: 2028-08-04, time: "08:30", name: "Employment Situation", kind: employment, source: estimated}
+  - {date: 2028-08-16, time: "08:30", name: "CPI", kind: cpi, source: estimated}
+  - {date: 2028-08-16, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: estimated}
+  - {date: 2028-09-01, time: "08:30", name: "Employment Situation", kind: employment, source: estimated}
+  - {date: 2028-09-13, time: "08:30", name: "CPI", kind: cpi, source: estimated}
+  - {date: 2028-09-20, time: "14:00", name: "FOMC decision", kind: fomc, source: estimated}
+  - {date: 2028-10-06, time: "08:30", name: "Employment Situation", kind: employment, source: estimated}
+  - {date: 2028-10-11, time: "08:30", name: "CPI", kind: cpi, source: estimated}
+  - {date: 2028-10-11, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: estimated}
+  - {date: 2028-11-01, time: "14:00", name: "FOMC decision", kind: fomc, source: estimated}
+  - {date: 2028-11-03, time: "08:30", name: "Employment Situation", kind: employment, source: estimated}
+  - {date: 2028-11-15, time: "08:30", name: "CPI", kind: cpi, source: estimated}
+  - {date: 2028-11-22, time: "14:00", name: "FOMC minutes", kind: fomc_minutes, source: estimated}
+  - {date: 2028-12-01, time: "08:30", name: "Employment Situation", kind: employment, source: estimated}
+  - {date: 2028-12-13, time: "08:30", name: "CPI", kind: cpi, source: estimated}
+  - {date: 2028-12-13, time: "14:00", name: "FOMC decision", kind: fomc, source: estimated}

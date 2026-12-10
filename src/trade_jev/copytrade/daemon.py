@@ -30,6 +30,7 @@ from pathlib import Path
 from trade_jev.copytrade.config import Account, CopyConfig
 from trade_jev.copytrade.executor import CopyExecutor, validate_message
 from trade_jev.copytrade.ledger import Ledger
+from trade_jev.copytrade.news import NewsCalendar
 from trade_jev.copytrade.tokens import AccountKeepalive
 
 LOCK_NAME = ".daemon.lock"
@@ -125,14 +126,19 @@ class Worker:
 class Daemon:
     def __init__(self, cfg: CopyConfig, ledger: Ledger, make_broker, make_keepalive=None, *,
                  kill_api=None, kill_db=None, kill_poll_s=KILL_POLL_S, publish_s=PUBLISH_S,
-                 tick_s=WORKER_TICK_S, now_ns=time.time_ns, mono=time.monotonic, executor_factory=None):
+                 tick_s=WORKER_TICK_S, now_ns=time.time_ns, mono=time.monotonic, executor_factory=None, news=None):
         self.cfg, self.ledger = cfg, ledger
         self.make_broker, self.make_keepalive = make_broker, make_keepalive
         self.kill_api = kill_api or (lambda: http_kill_status(cfg.kill_status_url))
         self.kill_db = kill_db or (lambda: (_ for _ in ()).throw(ValueError("no db configured")))
         self.kill_poll_s, self.publish_s, self.tick_s = kill_poll_s, publish_s, tick_s
         self.now_ns, self.mono = now_ns, mono
-        self.executor_factory = executor_factory or (lambda a, b: CopyExecutor(a, b, ledger, now_ns=now_ns, mono=mono))
+        # the Tier-1 news blackout applies to every account; `news_blackout: false` in accounts.yaml is the kill switch
+        self.news = (news or NewsCalendar(mono=mono, log=_log)) if cfg.news_blackout else None
+        self._news_warned_day: str | None = None
+        self._news_texted = False
+        self.executor_factory = executor_factory or (
+            lambda a, b: CopyExecutor(a, b, ledger, now_ns=now_ns, mono=mono, news=self.news))
         self.workers: dict[str, Worker] = {}
         self.loop: asyncio.AbstractEventLoop | None = None
         self.kill = "unknown"     # until the first poll completes: entries gated
@@ -167,7 +173,8 @@ class Daemon:
                 w.queue.put_nowait(("intent", msg))
 
     def status(self) -> dict:
-        return {"kill": self.kill, "accounts": [w.ex.status_row() for w in self.workers.values()]}
+        return {"kill": self.kill, "news": self.news.status(self.now_ns()) if self.news else {"enabled": False},
+                "accounts": [w.ex.status_row() for w in self.workers.values()]}
 
     async def flatten_all(self) -> dict:
         res = await asyncio.gather(*(self._timed(w.ex.flatten_all()) for w in self.workers.values()),
@@ -270,6 +277,31 @@ class Daemon:
                 _log(f"kill watcher error {type(e).__name__}")
             await asyncio.sleep(self.kill_poll_s)
 
+    def news_check_once(self) -> str | None:
+        """Loud warning (log daily, one text per process) when the calendar covers < 30 days or is unusable.
+        Never blocks trading."""
+        if self.news is None:
+            return None
+        warn = self.news.coverage_warning(self.now_ns())
+        if warn is None:
+            return None
+        day = time.strftime("%F", time.localtime(self.now_ns() / 1e9))
+        if self._news_warned_day != day:
+            self._news_warned_day = day
+            _log(f"WARNING {warn}")
+        if not self._news_texted:
+            self._news_texted = True
+            self.ledger.event("daemon", "news_calendar", warn, notify=True)
+        return warn
+
+    async def _news_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.news_check_once()
+            except Exception as e:  # noqa: BLE001
+                _log(f"news check error {type(e).__name__}")
+            await asyncio.sleep(3600)
+
     def publish_once(self) -> None:
         for w in self.workers.values():
             try:
@@ -292,7 +324,8 @@ class Daemon:
         self.loop = asyncio.get_running_loop()
         if not self.workers:
             self.build()
-        self._tasks = [asyncio.create_task(self._kill_loop()), asyncio.create_task(self._publish_loop())]
+        self._tasks = [asyncio.create_task(self._kill_loop()), asyncio.create_task(self._publish_loop()),
+                       asyncio.create_task(self._news_loop())]
         running: set[int] = set()     # a login's keepalive is shared by its accounts: one renew loop
         for w in self.workers.values():
             w.task = asyncio.create_task(self._worker(w))

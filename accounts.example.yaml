@@ -6,6 +6,7 @@
 # Manual trading on these accounts is not supported: the daemon flattens any position it did not open.
 
 kill_status_url: http://127.0.0.1:7777/api/status   # Resonant's status (paused, autonomy); polled every 3 s
+news_blackout: true                                 # EMERGENCY kill switch only (default true): the Tier-1 news blackout, see README
 port: 8768                                          # the daemon's loopback port (paper posts intents here)
 
 # A login is one Tradovate sign-in: one credentials prefix, one token, one keep-alive. Several accounts under the

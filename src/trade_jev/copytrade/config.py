@@ -77,6 +77,7 @@ class CopyConfig:
     accounts: tuple[Account, ...] = ()
     kill_status_url: str = DEFAULT_KILL_URL
     port: int = DEFAULT_PORT
+    news_blackout: bool = True        # emergency kill switch only: false disables the Tier-1 news blackout
 
     def logins(self) -> dict[str, list[Account]]:
         """login name -> its accounts (all of them, enabled or not), in file order."""
@@ -238,7 +239,7 @@ def load(path: Path | None = None) -> CopyConfig:
         raise ConfigError(f"{p.name} unreadable: {type(e).__name__}") from None
     if not isinstance(doc, dict):
         raise ConfigError(f"{p.name} must be a mapping")
-    unknown = set(doc) - {"accounts", "logins", "kill_status_url", "port"}
+    unknown = set(doc) - {"accounts", "logins", "kill_status_url", "port", "news_blackout"}
     if unknown:
         raise ConfigError(f"{p.name}: unknown key(s) {sorted(unknown)}")
     raw = doc.get("accounts") or []
@@ -264,4 +265,7 @@ def load(path: Path | None = None) -> CopyConfig:
     url = doc.get("kill_status_url", DEFAULT_KILL_URL)
     if not isinstance(url, str) or not url.startswith("http://127.0.0.1"):
         raise ConfigError("kill_status_url must be a loopback http://127.0.0.1... URL")
-    return CopyConfig(accts, url, port)
+    nb = doc.get("news_blackout", True)
+    if not isinstance(nb, bool):
+        raise ConfigError("news_blackout must be true or false")
+    return CopyConfig(accts, url, port, nb)

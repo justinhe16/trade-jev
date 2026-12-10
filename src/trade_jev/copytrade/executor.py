@@ -37,6 +37,8 @@ from trade_jev.executor.core import Executor, Limits
 HEARTBEAT_LOST_S = 15.0
 ORDER_POLL_S = 10.0
 CASH_POLL_S = 60.0
+NEWS_RECHECK_S = 10.0          # inside a news window: re-verify flat and no orders this often
+NEWS_RETRY_S = 2.0             # after a failed news flatten/cancel
 RETRY_FLATTEN_S = 2.0          # first retry delay; doubles per failed flatten up to FLATTEN_BACKOFF_MAX_S
 FLATTEN_BACKOFF_MAX_S = 60.0
 BY_HAND = "CLOSE IT BY HAND in the Tradovate UI (trader.tradovate.com): flatten the position and cancel its orders."
@@ -94,9 +96,13 @@ def eod_flatten_et(day: str) -> str:
 
 class CopyExecutor(Executor):
     def __init__(self, acct: Account, broker, ledger: Ledger, limits: Limits | None = None,
-                 now_ns=time.time_ns, mono=time.monotonic):
+                 now_ns=time.time_ns, mono=time.monotonic, news=None):
         super().__init__(broker, limits or Limits(qty=acct.qty, slip_ticks=acct.slip_ticks), None, None, now_ns, mono)
         self.acct, self.ledger = acct, ledger
+        self.news = news                 # a NewsCalendar, or None (kill switch off / not wired)
+        self._news_key: str | None = None        # the blackout event announced
+        self._news_flat_key: str | None = None   # the blackout event whose flatten/cancel has been confirmed
+        self._news_last = -1e9
         self.boot: str | None = None
         self.symbol: str | None = None
         self.clean = False             # startup flatten/sweep done
@@ -191,6 +197,8 @@ class CopyExecutor(Executor):
             return "startup not clean"
         if self.kill != "clear":
             return f"kill: {self.kill}"
+        if (e := self.news_event()):
+            return f"news blackout: {e.name}"
         if self.day_halt_row:
             return f"halted ({self.halt_kind})"
         if self.link_lost or not self.hb_ok:
@@ -200,6 +208,45 @@ class CopyExecutor(Executor):
         if (b := getattr(self.broker, "blocked_reason", lambda: None)()):
             return f"entries blocked: {b}"
         return None
+
+    def news_event(self):
+        """The Tier-1 event whose blackout window contains now, else None (also None when the blackout is off)."""
+        if self.news is None:
+            return None
+        try:
+            return self.news.active(self.now_ns())
+        except Exception:  # noqa: BLE001  - a broken calendar never stops the account
+            return None
+
+    async def _news_guard(self) -> None:
+        """Holds the lock. Inside a blackout window: flatten and cancel every working order (confirmed by fresh
+        reads), then re-check every NEWS_RECHECK_S for stragglers. A failed attempt retries in NEWS_RETRY_S."""
+        e = self.news_event()
+        if e is None:
+            self._news_key = None
+            return
+        first = self._news_key != e.key
+        if first:
+            self._news_key = e.key
+            self.event("news_blackout", f"{e.describe()}: flattening and cancelling orders, no entries", True)
+        if self._news_flat_key == e.key and self.mono() - self._news_last < NEWS_RECHECK_S:
+            return
+        if self.mono() - self._news_last < NEWS_RETRY_S:
+            return
+        self._news_last = self.mono()
+        try:
+            pos = await self._position(True)
+            live = await self.broker.orders(True)
+            if pos.side or live or self.trade:
+                if await self._flatten("news blackout", "news", notify=first) == "flat":
+                    await self.broker.sweep()
+                pos, live = await self._position(True), await self.broker.orders(True)
+                if pos.side or live:
+                    raise RuntimeError("still holding a position or orders")
+            self._news_flat_key = e.key
+        except Exception as ex:  # noqa: BLE001 — retried within NEWS_RETRY_S while the window lasts
+            self.last_error = f"news blackout: {type(ex).__name__}: {ex}"[:200]
+            self._news_flat_key = None
 
     def _mark_for(self, side: int) -> float | None:
         """The paper quote for a position's side (bid long, ask short), only while it can be trusted: a LIVE
@@ -729,6 +776,7 @@ class CopyExecutor(Executor):
                 if pos is not None and pos.side:
                     await self._flatten("kill" if self.kill == "paused" else "flatten-all", "kill"
                                         if self.kill == "paused" else "flatten_all")
+            await self._news_guard()
             await self._auto_resume()
             if self.mono() - self.last_rx > HEARTBEAT_LOST_S:
                 if not self.link_lost:

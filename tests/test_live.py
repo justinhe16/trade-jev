@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime
+from datetime import date, datetime
 from types import SimpleNamespace
 
 import numpy as np
@@ -233,3 +233,25 @@ def test_a_dead_exec_url_leaves_the_paper_session_identical():
     strip = lambda s: [{k: v for k, v in i.items() if k not in ("sent_wall_ns", "boot")}  # noqa: E731
                        for i in s.intents]
     assert strip(plain) == strip(linked)
+
+
+def test_roll_candidates_window():
+    from trade_jev.live import roll_candidates
+    f = lambda d: roll_candidates(datetime.fromisoformat(d).replace(tzinfo=ET))  # noqa: E731
+    assert f("2026-10-02") == ("NQZ6", None, None)
+    assert f("2026-12-09") == ("NQZ6", None, None)
+    assert f("2026-12-10") == ("NQZ6", "NQH7", date(2026, 12, 18))
+    assert f("2026-12-17") == ("NQZ6", "NQH7", date(2026, 12, 18))
+    assert f("2026-12-18") == ("NQH7", None, None)
+    assert f("2027-03-11") == ("NQH7", "NQM7", date(2027, 3, 19))
+
+
+def test_pick_by_activity():
+    from trade_jev.live import pick_by_activity
+    exp, d = date(2026, 12, 18), date(2026, 12, 11)
+    assert pick_by_activity("NQZ6", "NQH7", exp, d, {"NQZ6": 149, "NQH7": 8})[0] == "NQZ6"
+    assert pick_by_activity("NQZ6", "NQH7", exp, d, {"NQZ6": 40, "NQH7": 160})[0] == "NQH7"
+    # no probe, or a dead probe: calendar fallback, switching 2 days before expiry
+    assert pick_by_activity("NQZ6", "NQH7", exp, d, None)[0] == "NQZ6"
+    assert pick_by_activity("NQZ6", "NQH7", exp, d, {"NQZ6": 0, "NQH7": 0})[0] == "NQZ6"
+    assert pick_by_activity("NQZ6", "NQH7", exp, date(2026, 12, 16), None)[0] == "NQH7"

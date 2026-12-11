@@ -1030,16 +1030,67 @@ def serve(session: Session | None, port: int, open_browser: bool) -> ThreadingHT
 
 # ---------------------------------------------------------------- main
 
-def front_month(today: datetime) -> str:
-    """NQ quarterly front month (H M U Z), rolling 8 days before the 3rd-Friday expiry."""
+def _third_friday(y: int, m: int) -> date:
+    first = date(y, m, 1)
+    return date(y, m, 1 + (4 - first.weekday()) % 7 + 14)
+
+
+def _front(d: date, roll_days: int = 8) -> tuple[str, date]:
+    """(symbol, expiry) of the NQ quarterly contract that is front on `d`, rolling `roll_days` before expiry."""
     codes = {3: "H", 6: "M", 9: "U", 12: "Z"}
-    d = today.date()
     for y, m in [(d.year, 3), (d.year, 6), (d.year, 9), (d.year, 12), (d.year + 1, 3)]:
-        first = date(y, m, 1)
-        third_fri = date(y, m, 1 + (4 - first.weekday()) % 7 + 14)
-        if d < third_fri - timedelta(days=8):
-            return f"NQ{codes[m]}{y % 10}"
+        expiry = _third_friday(y, m)
+        if d < expiry - timedelta(days=roll_days):
+            return f"NQ{codes[m]}{y % 10}", expiry
     raise AssertionError("unreachable")
+
+
+def front_month(today: datetime) -> str:
+    """NQ quarterly front month (H M U Z), rolling 8 days before the 3rd-Friday expiry (the earliest roll)."""
+    return _front(today.date())[0]
+
+
+def roll_candidates(today: datetime) -> tuple[str, str | None, date | None]:
+    """(expiring, next, expiry) inside the roll window (8 days before expiry until expiry), else (front, None, None).
+
+    The calendar roll date is only when volume *may* move; on some feeds the new contract stays thin for days
+    (Dec 2026: NQH7 had a 3-pt spread and ~5% of NQZ6's trades on Dec 10-11, and Jev's confidence collapsed)."""
+    d = today.date()
+    nxt, _ = _front(d)
+    expiring, expiry = _front(d, roll_days=0)
+    if expiring == nxt:
+        return nxt, None, None
+    return expiring, nxt, expiry
+
+
+ROLL_FALLBACK_DAYS = 2  # no activity probe: stay on the expiring contract until 2 days before its expiry
+
+
+def pick_by_activity(expiring: str, nxt: str, expiry: date, today: date, trades: dict[str, int] | None) -> tuple[str, str]:
+    """Choose inside the roll window. `trades`: trade counts seen per symbol in a short probe (None = no probe)."""
+    if trades and expiring in trades and nxt in trades and (trades[expiring] or trades[nxt]):
+        sym = nxt if trades[nxt] >= trades[expiring] else expiring
+        return sym, f"roll window: {expiring} {trades[expiring]} trades vs {nxt} {trades[nxt]} in the probe"
+    sym = nxt if today >= expiry - timedelta(days=ROLL_FALLBACK_DAYS) else expiring
+    return sym, f"roll window, no probe result: {sym} (switching {ROLL_FALLBACK_DAYS} days before {expiry})"
+
+
+async def probe_trades(symbols: list[str], seconds: float = 30.0) -> dict[str, int] | None:
+    """Count trades on each symbol over `seconds` on the Tradovate feed. None if any probe fails."""
+    stop_ns = time.time_ns() + int(seconds * 1e9)
+
+    async def one(sym: str) -> int:
+        src = TradovateSource(sym, stop_ns)
+        async for _ in src.batches():
+            pass
+        return int(src.ticks)
+
+    try:
+        counts = await asyncio.wait_for(asyncio.gather(*(one(s) for s in symbols)), seconds + 60)
+    except Exception as e:  # noqa: BLE001 - any failure falls back to the calendar rule
+        print(f"contract probe failed ({type(e).__name__}: {e}); using the calendar fallback", flush=True)
+        return None
+    return dict(zip(symbols, counts))
 
 
 def new_run_dir(prefix: str, day: str) -> Path:
@@ -1155,7 +1206,18 @@ async def amain(argv: list[str] | None = None) -> int:
         now = now_et()
         now_ns = int(now.timestamp() * 1e9)
         day = now.date().isoformat()
-        symbol = args.symbol or front_month(now)
+        symbol = args.symbol or os.environ.get("TRADE_JEV_SYMBOL") or None
+        if symbol is None:
+            expiring, nxt, expiry = roll_candidates(now)
+            if nxt is None:
+                symbol = expiring
+            else:
+                trades = None
+                if (args.source == "tradovate" and tradingdays.closed_reason(day) is None
+                        and skip_reason(args.source, explicit=explicit_source) is None):
+                    trades = await probe_trades([expiring, nxt])
+                symbol, why = pick_by_activity(expiring, nxt, expiry, now.date(), trades)
+                print(f"contract: {symbol} ({why})", flush=True)
         if not tradingdays.covered(day):
             print(f"WARNING: no CME holiday list for {now.year} (trade_jev/tradingdays.py); "
                   "only weekends are skipped", flush=True)

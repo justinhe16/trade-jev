@@ -50,6 +50,20 @@ FLAT_WAIT_S = 3.0
 BLOCK_S = 3600.0
 MAX_PENALTY_WAIT_S = 30.0
 READ_TTL_POSITION_S, READ_TTL_FLAT_S, READ_TTL_ORDERS_S = 2.0, 5.0, 10.0
+# Accounts on one login share list reads: /position/list and /order/list return every account on the login, so one
+# call serves them all (5 accounts polling alone tripped HTTP 429 and kept it tripped). A 429 pauses that login's
+# reads for READ_COOLDOWN_S so the limit can clear instead of being re-tripped every tick.
+SHARED_READ_S = 1.0
+READ_COOLDOWN_S = 20.0
+_SHARED: dict[tuple, dict] = {}
+
+
+def _shared(key: tuple) -> dict:
+    loop = asyncio.get_running_loop()
+    sh = _SHARED.get(key)
+    if sh is None or sh["loop"] is not loop:      # one entry per login per event loop
+        sh = _SHARED[key] = {"loop": loop, "lock": asyncio.Lock(), "cool_until": 0.0}
+    return sh
 
 
 def is_conn_error(err) -> bool:
@@ -162,6 +176,9 @@ class TradovateBroker:
         self._ord: tuple[float, list[dict]] | None = None
         self._spec_name: str | None = None
         self._contracts: dict[str, int] = {}
+        self._acted = -1e18          # clock of this account's last action: shared reads older than it are not used
+        # the login's keepalive (token_fn's owner) is shared by all its accounts; a bare function shares nothing
+        self._share_key = (self.base, id(getattr(token_fn, "__self__", None) or token_fn))
 
     # -- plumbing
 
@@ -176,6 +193,25 @@ class TradovateBroker:
 
     def _invalidate(self) -> None:
         self._pos = self._ord = None
+        self._acted = self.clock()
+
+    async def _list(self, path: str) -> dict:
+        """GET a login-wide list, shared with the login's other accounts (see SHARED_READ_S / READ_COOLDOWN_S)."""
+        sh = _shared(self._share_key)
+        async with sh["lock"]:
+            now = self.clock()
+            hit = sh.get(path)
+            if hit and hit[0] > self._acted and now - hit[0] < SHARED_READ_S:
+                return hit[1]
+            if now < sh["cool_until"]:
+                raise RateLimited(f"{path}: HTTP 429 (cooling down)")
+            try:
+                d = await self._call("GET", path)
+            except RateLimited:
+                sh["cool_until"] = self.clock() + READ_COOLDOWN_S
+                raise
+            sh[path] = (self.clock(), d)
+            return d
 
     def blocked_reason(self) -> str | None:
         return self.blocked_why if self.clock() < self.blocked_until else None
@@ -220,7 +256,7 @@ class TradovateBroker:
             t, rows = self._pos
             if self.clock() - t < (READ_TTL_POSITION_S if rows else READ_TTL_FLAT_S):
                 return rows
-        d = await self._call("GET", "/position/list")
+        d = await self._list("/position/list")
         rows = [r for r in _rows(d) if r.get("accountId") == self.acct.account_id and r.get("netPos")]
         self._pos = (self.clock(), rows)
         return rows
@@ -235,7 +271,7 @@ class TradovateBroker:
     async def _raw_orders(self, fresh: bool = True) -> list[dict]:
         if not fresh and self._ord and self.clock() - self._ord[0] < READ_TTL_ORDERS_S:
             return self._ord[1]
-        d = await self._call("GET", "/order/list")
+        d = await self._list("/order/list")
         rows = [r for r in _rows(d) if r.get("accountId") == self.acct.account_id]
         self._ord = (self.clock(), rows)
         return rows

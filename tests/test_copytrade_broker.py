@@ -526,3 +526,49 @@ def test_null_broker_and_dry_run_never_touch_the_network():
     assert ack.dry and not ack.ok
     assert asyncio.run(b.flatten()).dry is True
     assert asyncio.run(b.sweep()) is True and asyncio.run(b.orders()) == []
+
+
+# ---------------------------------------------------------------- one login, many accounts: shared list reads
+
+class _Login:
+    def access_token(self):
+        return TOKEN
+
+
+def test_accounts_on_one_login_share_list_reads_and_cool_down_after_429():
+    clock, calls, state = Clock(), [], {"status": 200}
+
+    async def http(method, url, headers, body):
+        calls.append(url.rsplit("/v1", 1)[1])
+        if state["status"] == 429:
+            return 429, {}
+        return 200, {"d": [{"accountId": 1, "netPos": 1, "netPrice": 100.0}, {"accountId": 2, "netPos": 0}]}
+
+    login = _Login()
+    a = TradovateBroker(acct(name="a", account_id=1), login.access_token, lambda: [TOKEN], http=http, clock=clock)
+    b = TradovateBroker(acct(name="b", account_id=2), login.access_token, lambda: [TOKEN], http=http, clock=clock)
+    other = TradovateBroker(acct(name="c", account_id=2), lambda: TOKEN, lambda: [TOKEN], http=http, clock=clock)
+
+    async def go():
+        clock.t += 1
+        pa, pb = await a.position(True), await b.position(True)
+        assert (pa.side, pb.side) == (1, 0)
+        assert calls == ["/position/list"]                 # one call served both accounts of the login
+        await other.position(True)
+        assert len(calls) == 2                             # another login never shares
+        a._invalidate(); clock.t += 0.1
+        await a.position(True)
+        assert len(calls) == 3                             # an account's own action forces its own fresh read
+        clock.t += 5; state["status"] = 429
+        with pytest.raises(Exception, match="429"):
+            await a.position(True)
+        n = len(calls)
+        for _ in range(5):
+            clock.t += 1
+            with pytest.raises(Exception, match="cooling down"):
+                await b.position(True)
+        assert len(calls) == n                             # no calls while the login cools down
+        clock.t += 20; state["status"] = 200
+        assert (await b.position(True)).side == 0
+
+    asyncio.run(go())
